@@ -1,0 +1,85 @@
+name: CI CD inventaire
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+
+permissions:
+    contents: read
+
+jobs:
+    verify:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v7
+                with:
+                    node-version: '24'
+            - run: node --test stock/stock.test.mjs
+            - run: docker compose build
+            - run: docker compose up -d --no-build
+            - run: node scripts/smoke.mjs
+            - name: Préparer les images testées
+                if: github.event_name == 'push'
+                run: docker save atelier/stock:dev atelier/catalogue:dev | gzip > images.tar.gz
+                shell: bash
+            - uses: actions/upload-artifact@v7
+                if: github.event_name == 'push'
+                with:
+                    name: images-validees
+                    path: images.tar.gz
+                    if-no-files-found: error
+            - name: Afficher les journaux en cas d'échec
+                if: failure()
+                run: docker compose logs --no-color
+            - name: Arrêter les services
+                if: ${{ !cancelled() }}
+                run: docker compose down
+
+    publish:
+        needs: verify
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            packages: write
+        env:
+            IMAGE_TAG: ${{ github.sha }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v7
+                with:
+                    node-version: '24'
+            - uses: actions/download-artifact@v8
+                with:
+                    name: images-validees
+            - name: Définir le chemin des images
+                shell: bash
+                run: echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+            - name: Authentifier le job auprès du registre
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            - name: Publier les deux images validées
+                run: |
+                    docker load -i images.tar.gz
+                    docker tag atelier/stock:dev "$IMAGE_PREFIX/stock:$IMAGE_TAG"
+                    docker tag atelier/catalogue:dev "$IMAGE_PREFIX/catalogue:$IMAGE_TAG"
+                    docker compose push
+            - name: Récupérer depuis le registre et déployer
+                run: |
+                    docker image rm "$IMAGE_PREFIX/stock:$IMAGE_TAG" "$IMAGE_PREFIX/catalogue:$IMAGE_TAG"
+                    docker compose pull
+                    docker compose up -d --no-build --pull never
+            - run: node scripts/smoke.mjs
+            - name: Afficher les journaux en cas d'échec
+                if: failure()
+                run: docker compose logs --no-color
+            - name: Arrêter les services et fermer la session
+                if: ${{ !cancelled() }}
+                run: |
+                    docker compose down
+                    docker logout ghcr.io

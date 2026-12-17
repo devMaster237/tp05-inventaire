@@ -1,0 +1,20 @@
+services:
+    stock:
+        image: "${IMAGE_PREFIX:-atelier}/stock:${IMAGE_TAG:-dev}"
+        build:
+            context: .
+            args:
+                SERVICE: stock
+
+    catalogue:
+        image: "${IMAGE_PREFIX:-atelier}/catalogue:${IMAGE_TAG:-dev}"
+        build:
+            context: .
+            args:
+                SERVICE: catalogue
+        environment:
+            STOCK_URL: http://stock:3000
+        ports:
+            - "127.0.0.1:8080:3000"
+        depends_on:
+            - stock
